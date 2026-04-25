@@ -1,57 +1,81 @@
 const WebSocket = require('ws');
 const http = require('http');
 
-// Server creation
-const server = http.createServer();
+// Render auto-assigns a port, or we use 10000
+const port = process.env.PORT || 10000;
+const server = http.createServer((req, res) => {
+    res.writeHead(200);
+    res.end("Scriptify Magic Server is Running!");
+});
+
 const wss = new WebSocket.Server({ server });
 
-// Rooms storage: { roomId: [client1, client2] }
-const rooms = {};
+// Rooms storage (Pin-based rooms)
+const rooms = new Map();
 
 wss.on('connection', (ws, req) => {
-    let currentRoomId = null;
+    // URL se Room ID (PIN) nikalna: /room/1234 -> 1234
+    const urlParts = req.url.split('/');
+    const roomId = urlParts[urlParts.length - 1];
 
-    ws.on('message', (message) => {
-        const data = JSON.parse(message);
+    if (!roomId) {
+        ws.close();
+        return;
+    }
 
-        // 1. Join Room Logic
-        if (data.type === 'join') {
-            currentRoomId = data.roomId;
-            if (!rooms[currentRoomId]) {
-                rooms[currentRoomId] = [];
-            }
-            if (rooms[currentRoomId].length < 2) {
-                rooms[currentRoomId].push(ws);
-                console.log(`Peer joined room: ${currentRoomId}`);
-                
-                if (rooms[currentRoomId].length === 2) {
-                    // Tell both phones they are paired!
-                    rooms[currentRoomId].forEach(client => {
-                        client.send(JSON.stringify({ type: 'paired' }));
-                    });
-                }
-            }
-        }
+    console.log(`✨ New attempt to join room: ${roomId}`);
 
-        // 2. Broadcast data (Gestures/Files) to the other peer in the same room
-        if (rooms[currentRoomId]) {
-            rooms[currentRoomId].forEach(client => {
+    if (!rooms.has(roomId)) {
+        rooms.set(roomId, new Set());
+    }
+
+    const room = rooms.get(roomId);
+    
+    if (room.size >= 2) {
+        console.log(`❌ Room ${roomId} is full!`);
+        ws.send(JSON.stringify({ type: 'error', message: 'Room full' }));
+        ws.close();
+        return;
+    }
+
+    room.add(ws);
+    ws.roomId = roomId;
+    console.log(`✅ Client joined room: ${roomId}. Total in room: ${room.size}`);
+
+    // Agar 2 log aa gaye, toh pair ho gaye!
+    if (room.size === 2) {
+        room.forEach(client => {
+            client.send(JSON.stringify({ type: 'paired', roomId: roomId }));
+        });
+        console.log(`🚀 Room ${roomId} is now PAIRED!`);
+    }
+
+    ws.on('message', (data) => {
+        // Ek phone se doosre phone ko message bhej do
+        const message = data.toString();
+        const targetRoom = rooms.get(ws.roomId);
+        
+        if (targetRoom) {
+            targetRoom.forEach(client => {
                 if (client !== ws && client.readyState === WebSocket.OPEN) {
-                    client.send(message.toString());
+                    client.send(message);
                 }
             });
         }
     });
 
     ws.on('close', () => {
-        if (currentRoomId && rooms[currentRoomId]) {
-            rooms[currentRoomId] = rooms[currentRoomId].filter(client => client !== ws);
-            if (rooms[currentRoomId].length === 0) delete rooms[currentRoomId];
+        const room = rooms.get(ws.roomId);
+        if (room) {
+            room.delete(ws);
+            if (room.size === 0) {
+                rooms.delete(ws.roomId);
+            }
         }
+        console.log(`🔌 Client left room: ${ws.roomId}`);
     });
 });
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-    console.log(`Scriptify Server is running on port ${PORT}`);
+server.listen(port, () => {
+    console.log(`🚀 Scriptify Pro Server running on port ${port}`);
 });
